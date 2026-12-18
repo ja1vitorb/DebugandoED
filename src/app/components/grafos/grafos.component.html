@@ -216,7 +216,7 @@
         <span class="help-icon" (click)="openHelp('codigo')">?</span>
       </div>
       <div class="card">
-        <ng-container *ngIf="isTraceAlgorithm(); else codigoNormal">
+        <ng-container *ngIf="hasTraceMemory; else codigoNormal">
           <div class="code-line" *ngFor="let line of activeCodeLines; let i = index" [class.active-line]="traceCodeLines().includes(i)">
             <span class="line-number">{{ i + 1 }}</span>
             <span class="line-text">{{ line || ' ' }}</span>
@@ -313,7 +313,9 @@
           <input #maxWeightInput type="number" class="input" value="20" min="1">
         </label>
 
-        <label class="checkbox-label"><input #directedInput type="checkbox"> {{ 'GRAPH.MODAL.DIRECTED' | translate }}</label>
+        <!-- Escondido só visualmente (trabalho futuro): o input continua no DOM, sempre desmarcado,
+             então a lógica de grafo direcionado segue intacta; pra reativar, é só remover o style="display: none;". -->
+        <label class="checkbox-label" style="display: none;"><input #directedInput type="checkbox"> {{ 'GRAPH.MODAL.DIRECTED' | translate }}</label>
         <label class="checkbox-label"><input #connectedInput type="checkbox" checked> {{ 'GRAPH.MODAL.CONNECTED' | translate }}</label>
 
         <div class="btns">
