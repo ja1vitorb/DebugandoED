@@ -719,7 +719,7 @@
 // Aviso fixo do TSP passo a passo: lembra que essa versão usa uma heurística
 // (vizinho mais próximo), não o algoritmo exato usado no "Rodar tudo".
 .badge-approx {
-  display: inline-block;
+  display: table; // ocupa a própria linha (o título do passo vem abaixo, não ao lado)
   margin-bottom: 8px;
   padding: 3px 8px;
   border-radius: 4px;

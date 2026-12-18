@@ -141,6 +141,7 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
 
   // Modais customizados (substituem o prompt() nativo)
   nodeModalOpen = signal(false);
+  nodeModalError = signal('');
   edgeModalOpen = signal(false);
   randomModalOpen = signal(false);
   helpModalOpen = signal(false);
@@ -400,7 +401,7 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
 
     const nome = label.trim();
     const data = this.graphService.graph();
-    if (data.nodes.some(n => n.label === nome)) {
+    if (this.graphService.hasNodeLabel(nome)) {
       this.nodeActionMessage.set(this.t('MSG.NODE_EXISTS', { name: nome }));
       return;
     }
@@ -548,6 +549,7 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
 
     this.cy.on('tap', (event) => {
       if (event.target === this.cy && this.mode === 'idle') {
+        this.nodeModalError.set('');
         this.nodeModalOpen.set(true);
       }
     });
@@ -577,15 +579,31 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
   // ---------- Modais customizados ----------
 
   confirmCreateNode(label: string) {
-    this.nodeModalOpen.set(false);
-    if (!label || !label.trim()) return;
+    if (!label || !label.trim()) {
+      this.nodeModalOpen.set(false);
+      return;
+    }
 
-    this.graphService.addNode(label.trim());
+    const nome = label.trim();
+    // Mesmas regras do campo "Inserir nó" do painel: sem nome repetido e no máximo 10 nós.
+    // O modal fica aberto mostrando o erro, pra pessoa corrigir o nome.
+    if (this.graphService.hasNodeLabel(nome)) {
+      this.nodeModalError.set(this.t('MSG.NODE_EXISTS', { name: nome }));
+      return;
+    }
+    if (this.graphService.graph().nodes.length >= 10) {
+      this.nodeModalError.set(this.t('MSG.MAX_NODES'));
+      return;
+    }
+
+    this.nodeModalOpen.set(false);
+    this.graphService.addNode(nome);
     this.resetTraceState();
     this.codigoAtual.set(this.t('CODE_SNIPPET.ADD_NODE', { name: label.trim() }));
   }
 
   cancelCreateNode() {
+    this.nodeModalError.set('');
     this.nodeModalOpen.set(false);
   }
 
@@ -878,11 +896,15 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
     this.iterationIndex.set(-1);
     this.statusMessage.set(this.t('MSG.RUNNING'));
     this.applyIterationView();
+    // Painel de Código acompanha a execução também no "rodar tudo":
+    // começa no Passo 1 (inicialização) e vai pro Passo 3 nas iterações.
+    this.traceCodeLines.set(this.activeMacroSteps[0]?.codeLines ?? []);
 
     const total = trace.iterations.length;
     for (let i = 0; i < total; i++) {
       this.scheduleTimeout(() => {
         this.ngZone.run(() => {
+          this.macroStepIndex.set(2);
           this.iterationIndex.set(i);
           this.applyIterationView();
         });
@@ -1095,9 +1117,60 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
       case 'coloring': this.applyColoringIterationView(); break;
       case 'tsp': this.applyTspIterationView(); break;
     }
+
+    // Só refina o destaque quando há uma iteração de fato em exibição;
+    // antes disso (idx < 0) vale o destaque do macro-passo atual.
+    const idx = this.iterationIndex();
+    if (this.currentTrace && this.macroStepIndex() === 2) {
+      this.traceCodeLines.set(
+        idx >= 0 ? this.iterationCodeLines(idx) : (this.activeMacroSteps[2]?.codeLines ?? [])
+      );
+    }
+  }
+
+  // Linhas (índices 0-based de CODE_LINES.<ALGO>) realmente executadas na
+  // iteração informada. Ex.: no BFS, as linhas 9–10 (marcar e enfileirar)
+  // só acendem se algum vizinho novo foi descoberto nessa iteração.
+  private iterationCodeLines(idx: number): number[] {
+    const trace = this.currentTrace;
+    if (!trace) return [];
+
+    switch (this.traceAlgorithm) {
+      case 'bfs': {
+        const it = (trace as BfsMacroTrace).iterations[idx];
+        return it.newlyVisitedIds.length ? [4, 5, 7, 8, 9, 10] : [4, 5, 7, 8];
+      }
+      case 'dfs': {
+        const it = (trace as DfsMacroTrace).iterations[idx];
+        if (it.wasAlreadyVisited) return [3, 4];
+        return it.pushedIds.length ? [3, 4, 5, 6, 8, 9, 10] : [3, 4, 5, 6, 8, 9];
+      }
+      case 'dijkstra': {
+        const it = (trace as DijkstraMacroTrace).iterations[idx];
+        let relaxou = false;
+        it.distancesAfter.forEach((d, id) => {
+          if (it.distancesBefore.get(id) !== d) relaxou = true;
+        });
+        return relaxou ? [4, 5, 7, 8, 9, 10, 11] : [4, 5, 7, 8, 9, 10];
+      }
+      case 'coloring': return [3, 4, 5];
+      case 'tsp': return [3, 4, 5, 6, 7];
+    }
+    return [];
   }
 
   // ---------- BFS: passo a passo ----------
+
+  // Cores do BFS no grafo: vermelho = nó que acabou de sair da fila (sendo
+  // visitado agora); verde = nós já visitados em iterações anteriores. Os
+  // vizinhos só descobertos (que entraram na fila) NÃO são pintados ainda —
+  // cada um aparece quando chegar a sua vez, um por iteração. A fila e o
+  // vetor visitado completos continuam na tabela de Memória.
+  private paintBfs(doneIds: string[], currentId: string | null) {
+    this.cy.nodes().removeClass('visiting visited scanning');
+    doneIds.forEach(id => this.cy.$id(id).addClass('visited'));
+    if (currentId) this.cy.$id(currentId).removeClass('visited').addClass('visiting');
+  }
 
   private applyBfsMacroStep(stepIndex: number) {
     const trace = this.currentTrace as BfsMacroTrace;
@@ -1108,8 +1181,7 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
         { nome: this.t('VAR.FILA'), endereco: TRACE_VAR_ADDRESS['fila'], conteudo: this.labelsOf(trace.initialQueue) },
         { nome: this.t('VAR.VISITADOS'), endereco: TRACE_VAR_ADDRESS['visitados'], conteudo: this.labelsOf(trace.initialVisited) }
       ]);
-      this.cy.nodes().removeClass('visiting visited');
-      trace.initialVisited.forEach(id => this.cy.$id(id).addClass('visited'));
+      this.paintBfs(trace.initialVisited, null);
       return;
     }
 
@@ -1127,7 +1199,7 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
       { nome: this.t('VAR.VISITADOS'), endereco: TRACE_VAR_ADDRESS['visitados'], conteudo: this.labelsOf(allVisited) }
     ]);
 
-    this.cy.nodes().removeClass('visiting visited');
+    this.cy.nodes().removeClass('visiting visited scanning');
     allVisited.forEach(id => this.cy.$id(id).addClass('visited'));
 
     this.algorithmResult.set(trace.finalOrder.map(step => ({
@@ -1152,8 +1224,7 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
         { nome: this.t('VAR.FILA'), endereco: TRACE_VAR_ADDRESS['fila'], conteudo: this.labelsOf(trace.initialQueue) },
         { nome: this.t('VAR.VISITADOS'), endereco: TRACE_VAR_ADDRESS['visitados'], conteudo: this.labelsOf(trace.initialVisited) }
       ]);
-      this.cy.nodes().removeClass('visiting visited');
-      trace.initialVisited.forEach(id => this.cy.$id(id).addClass('visited'));
+      this.paintBfs(trace.initialVisited, null);
       return;
     }
 
@@ -1164,9 +1235,7 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
       { nome: this.t('VAR.VISITADOS'), endereco: TRACE_VAR_ADDRESS['visitados'], conteudo: this.labelsOf(iteration.visitedAfter) }
     ]);
 
-    this.cy.nodes().removeClass('visiting visited');
-    iteration.visitedAfter.forEach(id => this.cy.$id(id).addClass('visited'));
-    this.cy.$id(iteration.currentId).removeClass('visited').addClass('visiting');
+    this.paintBfs(trace.iterations.slice(0, idx).map(i => i.currentId), iteration.currentId);
   }
 
   // ---------- DFS: passo a passo ----------
@@ -1606,22 +1675,46 @@ export class GrafosComponent implements AfterViewInit, OnDestroy {
   // pra mostrar o trajeto se formando, e o ciclo fechado no resultado final.
   private highlightRouteEdges(routeIds: string[]) {
     if (!this.lastGraphData) return;
+    const data = this.lastGraphData;
 
     this.cy.elements().removeClass('path-highlight');
 
     routeIds.forEach(id => this.cy.$id(id).addClass('path-highlight'));
 
+    // O custo entre dois nós da rota é a distância do MENOR CAMINHO, que pode
+    // passar por nós intermediários (quando os dois não são vizinhos). Por isso
+    // destaca o caminho mais curto de verdade, e não só a aresta direta.
     for (let i = 0; i < routeIds.length - 1; i++) {
-      const a = routeIds[i];
-      const b = routeIds[i + 1];
-      const edge = this.lastGraphData.edges.find(e =>
-        (e.source === a && e.target === b) ||
-        (!this.lastGraphData!.directed && e.source === b && e.target === a)
-      );
-      if (edge) {
+      const pathIds = this.shortestPathIds(data, routeIds[i], routeIds[i + 1]);
+      pathIds.forEach(id => this.cy.$id(id).addClass('path-highlight'));
+
+      for (let j = 0; j < pathIds.length - 1; j++) {
+        const a = pathIds[j];
+        const b = pathIds[j + 1];
+        const candidates = data.edges.filter(e =>
+          (e.source === a && e.target === b) ||
+          (!data.directed && e.source === b && e.target === a)
+        );
+        if (!candidates.length) continue;
+        const edge = candidates.reduce((best, e) => (e.weight < best.weight ? e : best));
         this.cy.$id(edge.id).addClass('path-highlight');
       }
     }
+  }
+
+  // Menor caminho (lista de ids de nós, de 'from' até 'to'), reaproveitando o
+  // Dijkstra do serviço. Se não houver caminho, devolve só os dois extremos.
+  private shortestPathIds(data: GraphData, from: string, to: string): string[] {
+    if (from === to) return [from];
+    const preds = this.algorithmsService.dijkstra(data, from).predecessors;
+    const path: string[] = [];
+    let cur: string | null | undefined = to;
+    while (cur) {
+      path.unshift(cur);
+      if (cur === from) return path;
+      cur = preds.get(cur);
+    }
+    return [from, to];
   }
 
   // Formata a comparação de candidatos do TSP passo a passo: cada nó ainda
